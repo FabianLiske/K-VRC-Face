@@ -1,0 +1,27 @@
+# Build artifacts
+.pio/
+.build/
+build/
+dist/
+out/
+
+# Dependencies and caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.code-workspace
+
+# Logs and temp files
+*.log
+*.tmp
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
