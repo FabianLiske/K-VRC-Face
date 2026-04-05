@@ -21,12 +21,17 @@ constexpr uint8_t kMouthWidth = 40;
 constexpr uint8_t kMouthHeight = 8;
 constexpr uint8_t kMouthX = kDisplayWidth / 2;
 constexpr uint8_t kMouthY = 56;
-constexpr uint8_t kCatEyeSize = 6;
+constexpr uint8_t kCatEyeSharpSize = 8;
+constexpr uint8_t kCatEyeSoftSize = 10;
 constexpr uint8_t kCatEyeInsetPx = 3;
 constexpr uint8_t kCatMouthWidth = 48;
 constexpr uint8_t kCatMouthHeight = 16;
 constexpr uint8_t kCatMouthLiftPx = 2;
 constexpr uint8_t kCatMouthStrokeThickness = 3;
+constexpr uint8_t kCatBrowHalfWidth = 5;
+constexpr uint8_t kCatBrowLiftPx = 10;
+constexpr uint8_t kCatBrowOuterRaisePx = 2;
+constexpr uint8_t kCatBrowStrokeRadius = 1;
 constexpr uint8_t kCaretMouthLiftPx = 3;
 constexpr uint8_t kCaretEyeWidth = 20;
 constexpr uint8_t kCaretEyeHeight = 12;
@@ -49,6 +54,15 @@ constexpr unsigned long kIdleCatTransitionOutMs = 260;
 constexpr unsigned long kIdleCatCycleMs =
     kIdleCatIdleHoldMs + kIdleCatTransitionInMs + kIdleCatHoldMs +
     kIdleCatTransitionOutMs;
+constexpr unsigned long kCatModeIdleHoldMs = 1100;
+constexpr unsigned long kCatModeMorphToSoftMs = 280;
+constexpr unsigned long kCatModeSoftHoldMs = 900;
+constexpr unsigned long kCatModeMorphToSharpMs = 260;
+constexpr unsigned long kCatModeSharpHoldMs = 850;
+constexpr unsigned long kCatModeMorphToIdleMs = 340;
+constexpr unsigned long kCatModeCycleMs =
+    kCatModeIdleHoldMs + kCatModeMorphToSoftMs + kCatModeSoftHoldMs +
+    kCatModeMorphToSharpMs + kCatModeSharpHoldMs + kCatModeMorphToIdleMs;
 constexpr unsigned long kAttentionIdleHoldMs = 1000;
 constexpr unsigned long kAttentionMorphInMs = 180;
 constexpr unsigned long kAttentionAlertHoldMs = 120;
@@ -78,15 +92,23 @@ constexpr unsigned long kWinkCycleMs = kWinkOpenTimeMs + kWinkCloseTimeMs +
 enum class AnimationMode {
   kAttentionSequence,
   kCatFace,
+  kCatModeLoop,
   kCaretFace,
   kIdleCatLoop,
   kIdleCaretLoop,
   kLookAround,
+  kWtfText,
   kWink,
   kVerticalMorph,
 };
 
-constexpr AnimationMode kActiveAnimation = AnimationMode::kIdleCatLoop;
+enum class CatEyeMode {
+  kSharp,
+  kSoft,
+};
+
+constexpr AnimationMode kActiveAnimation = AnimationMode::kCatModeLoop;
+constexpr CatEyeMode kActiveCatEyeMode = CatEyeMode::kSoft;
 
 enum class EyeRenderStyle {
   kDisc,
@@ -115,10 +137,20 @@ struct MouthState {
   MouthRenderStyle style;
 };
 
+struct BrowState {
+  uint8_t startX;
+  uint8_t startY;
+  uint8_t endX;
+  uint8_t endY;
+  uint8_t strokeRadius;
+};
+
 struct FaceFrame {
   EyeState leftEye;
   EyeState rightEye;
   MouthState mouth;
+  BrowState leftBrow;
+  BrowState rightBrow;
 };
 
 U8G2_SSD1309_128X64_NONAME0_F_HW_I2C display(U8G2_R0, U8X8_PIN_NONE);
@@ -263,12 +295,12 @@ EyeState createEyeState(uint8_t centerX, uint8_t centerY, float morphAmount) {
   return EyeState{centerX, centerY, width, height, EyeRenderStyle::kRoundedBox};
 }
 
-EyeState createDotEyeState(uint8_t centerX, uint8_t centerY) {
+EyeState createDotEyeState(uint8_t centerX, uint8_t centerY, uint8_t size) {
   return EyeState{
       centerX,
       centerY,
-      kCatEyeSize,
-      kCatEyeSize,
+      size,
+      size,
       EyeRenderStyle::kDisc,
   };
 }
@@ -313,13 +345,56 @@ MouthState createCaretMouthState() {
   };
 }
 
+BrowState createBrowState(uint8_t startX, uint8_t startY, uint8_t endX,
+                          uint8_t endY, uint8_t strokeRadius) {
+  return BrowState{startX, startY, endX, endY, strokeRadius};
+}
+
+BrowState createHiddenBrowState(const EyeState &eye) {
+  return createBrowState(eye.centerX - kCatBrowHalfWidth, 0,
+                         eye.centerX + kCatBrowHalfWidth, 0,
+                         kCatBrowStrokeRadius);
+}
+
+BrowState createCatBrowState(uint8_t centerX, uint8_t centerY, bool isLeft,
+                             CatEyeMode mode) {
+  const uint8_t leftX = centerX - kCatBrowHalfWidth;
+  const uint8_t rightX = centerX + kCatBrowHalfWidth;
+  const uint8_t innerY = centerY - kCatBrowLiftPx;
+  const uint8_t outerY = innerY - kCatBrowOuterRaisePx;
+  const bool isSoft = mode == CatEyeMode::kSoft;
+
+  if (isLeft) {
+    return isSoft
+               ? createBrowState(leftX, innerY, rightX, outerY,
+                                 kCatBrowStrokeRadius)
+               : createBrowState(leftX, outerY, rightX, innerY,
+                                 kCatBrowStrokeRadius);
+  }
+
+  return isSoft
+             ? createBrowState(leftX, outerY, rightX, innerY,
+                               kCatBrowStrokeRadius)
+             : createBrowState(leftX, innerY, rightX, outerY,
+                               kCatBrowStrokeRadius);
+}
+
 FaceFrame createFaceFrame(const EyeState &leftEye, const EyeState &rightEye) {
-  return FaceFrame{leftEye, rightEye, createNeutralMouthState()};
+  return FaceFrame{leftEye, rightEye, createNeutralMouthState(),
+                   createHiddenBrowState(leftEye),
+                   createHiddenBrowState(rightEye)};
 }
 
 FaceFrame createFaceFrame(const EyeState &leftEye, const EyeState &rightEye,
                           const MouthState &mouth) {
-  return FaceFrame{leftEye, rightEye, mouth};
+  return FaceFrame{leftEye, rightEye, mouth, createHiddenBrowState(leftEye),
+                   createHiddenBrowState(rightEye)};
+}
+
+FaceFrame createFaceFrame(const EyeState &leftEye, const EyeState &rightEye,
+                          const MouthState &mouth, const BrowState &leftBrow,
+                          const BrowState &rightBrow) {
+  return FaceFrame{leftEye, rightEye, mouth, leftBrow, rightBrow};
 }
 
 EyeState interpolateEyeState(const EyeState &startEye, const EyeState &endEye,
@@ -352,12 +427,30 @@ MouthState interpolateMouthState(const MouthState &startMouth,
   };
 }
 
+BrowState interpolateBrowState(const BrowState &startBrow,
+                               const BrowState &endBrow, float progress) {
+  return BrowState{
+      static_cast<uint8_t>(
+          interpolateInt16(startBrow.startX, endBrow.startX, progress)),
+      static_cast<uint8_t>(
+          interpolateInt16(startBrow.startY, endBrow.startY, progress)),
+      static_cast<uint8_t>(
+          interpolateInt16(startBrow.endX, endBrow.endX, progress)),
+      static_cast<uint8_t>(
+          interpolateInt16(startBrow.endY, endBrow.endY, progress)),
+      static_cast<uint8_t>(interpolateInt16(startBrow.strokeRadius,
+                                            endBrow.strokeRadius, progress)),
+  };
+}
+
 FaceFrame interpolateFaceFrame(const FaceFrame &startFrame,
                                const FaceFrame &endFrame, float progress) {
   return FaceFrame{
       interpolateEyeState(startFrame.leftEye, endFrame.leftEye, progress),
       interpolateEyeState(startFrame.rightEye, endFrame.rightEye, progress),
       interpolateMouthState(startFrame.mouth, endFrame.mouth, progress),
+      interpolateBrowState(startFrame.leftBrow, endFrame.leftBrow, progress),
+      interpolateBrowState(startFrame.rightBrow, endFrame.rightBrow, progress),
   };
 }
 
@@ -379,11 +472,27 @@ EyeState offsetEye(const EyeState &eye, int8_t offsetX, int8_t offsetY) {
   };
 }
 
+BrowState offsetBrow(const BrowState &brow, int8_t offsetX, int8_t offsetY) {
+  return BrowState{
+      static_cast<uint8_t>(clampInt16(static_cast<int16_t>(brow.startX) + offsetX,
+                                      0, kDisplayWidth - 1)),
+      static_cast<uint8_t>(clampInt16(static_cast<int16_t>(brow.startY) + offsetY,
+                                      0, kDisplayHeight - 1)),
+      static_cast<uint8_t>(clampInt16(static_cast<int16_t>(brow.endX) + offsetX,
+                                      0, kDisplayWidth - 1)),
+      static_cast<uint8_t>(clampInt16(static_cast<int16_t>(brow.endY) + offsetY,
+                                      0, kDisplayHeight - 1)),
+      brow.strokeRadius,
+  };
+}
+
 FaceFrame offsetFrame(const FaceFrame &frame, int8_t offsetX, int8_t offsetY) {
   return FaceFrame{
       offsetEye(frame.leftEye, offsetX, offsetY),
       offsetEye(frame.rightEye, offsetX, offsetY),
       frame.mouth,
+      offsetBrow(frame.leftBrow, offsetX, offsetY),
+      offsetBrow(frame.rightBrow, offsetX, offsetY),
   };
 }
 
@@ -428,11 +537,16 @@ FaceFrame calculateCaretFaceFrame() {
       createCaretMouthState());
 }
 
-FaceFrame calculateCatFaceFrame() {
+FaceFrame calculateCatFaceFrame(CatEyeMode mode) {
+  const uint8_t eyeSize =
+      mode == CatEyeMode::kSoft ? kCatEyeSoftSize : kCatEyeSharpSize;
+
   return createFaceFrame(
-      createDotEyeState(kLeftEyeX + kCatEyeInsetPx, kEyeY),
-      createDotEyeState(kRightEyeX - kCatEyeInsetPx, kEyeY),
-      createCatMouthState());
+      createDotEyeState(kLeftEyeX + kCatEyeInsetPx, kEyeY, eyeSize),
+      createDotEyeState(kRightEyeX - kCatEyeInsetPx, kEyeY, eyeSize),
+      createCatMouthState(),
+      createCatBrowState(kLeftEyeX + kCatEyeInsetPx, kEyeY, true, mode),
+      createCatBrowState(kRightEyeX - kCatEyeInsetPx, kEyeY, false, mode));
 }
 
 FaceFrame calculateNeutralFrame();
@@ -440,7 +554,7 @@ FaceFrame calculateNeutralFrame();
 FaceFrame calculateIdleCatLoopFrame(unsigned long nowMs) {
   unsigned long phaseMs = nowMs % kIdleCatCycleMs;
   const FaceFrame idleFrame = calculateNeutralFrame();
-  const FaceFrame catFrame = calculateCatFaceFrame();
+  const FaceFrame catFrame = calculateCatFaceFrame(kActiveCatEyeMode);
 
   if (phaseMs < kIdleCatIdleHoldMs) {
     return idleFrame;
@@ -463,6 +577,50 @@ FaceFrame calculateIdleCatLoopFrame(unsigned long nowMs) {
     return interpolateFaceFrame(
         catFrame, idleFrame,
         calculatePhaseProgress(phaseMs, kIdleCatTransitionOutMs));
+  }
+
+  return idleFrame;
+}
+
+FaceFrame calculateCatModeLoopFrame(unsigned long nowMs) {
+  unsigned long phaseMs = nowMs % kCatModeCycleMs;
+  const FaceFrame idleFrame = calculateNeutralFrame();
+  const FaceFrame softFrame = calculateCatFaceFrame(CatEyeMode::kSoft);
+  const FaceFrame sharpFrame = calculateCatFaceFrame(CatEyeMode::kSharp);
+
+  if (phaseMs < kCatModeIdleHoldMs) {
+    return idleFrame;
+  }
+  phaseMs -= kCatModeIdleHoldMs;
+
+  if (phaseMs < kCatModeMorphToSoftMs) {
+    return interpolateFaceFrame(
+        idleFrame, softFrame,
+        calculatePhaseProgress(phaseMs, kCatModeMorphToSoftMs));
+  }
+  phaseMs -= kCatModeMorphToSoftMs;
+
+  if (phaseMs < kCatModeSoftHoldMs) {
+    return softFrame;
+  }
+  phaseMs -= kCatModeSoftHoldMs;
+
+  if (phaseMs < kCatModeMorphToSharpMs) {
+    return interpolateFaceFrame(
+        softFrame, sharpFrame,
+        calculatePhaseProgress(phaseMs, kCatModeMorphToSharpMs));
+  }
+  phaseMs -= kCatModeMorphToSharpMs;
+
+  if (phaseMs < kCatModeSharpHoldMs) {
+    return sharpFrame;
+  }
+  phaseMs -= kCatModeSharpHoldMs;
+
+  if (phaseMs < kCatModeMorphToIdleMs) {
+    return interpolateFaceFrame(
+        sharpFrame, idleFrame,
+        calculatePhaseProgress(phaseMs, kCatModeMorphToIdleMs));
   }
 
   return idleFrame;
@@ -596,7 +754,9 @@ FaceFrame calculateAnimationFrame(unsigned long nowMs) {
     case AnimationMode::kAttentionSequence:
       return calculateAttentionSequenceFrame(nowMs);
     case AnimationMode::kCatFace:
-      return calculateCatFaceFrame();
+      return calculateCatFaceFrame(kActiveCatEyeMode);
+    case AnimationMode::kCatModeLoop:
+      return calculateCatModeLoopFrame(nowMs);
     case AnimationMode::kCaretFace:
       return calculateCaretFaceFrame();
     case AnimationMode::kIdleCatLoop:
@@ -605,6 +765,8 @@ FaceFrame calculateAnimationFrame(unsigned long nowMs) {
       return calculateIdleCaretLoopFrame(nowMs);
     case AnimationMode::kLookAround:
       return calculateLookAroundFrame(nowMs);
+    case AnimationMode::kWtfText:
+      return calculateNeutralFrame();
     case AnimationMode::kWink:
       return calculateWinkFrame(nowMs);
     case AnimationMode::kVerticalMorph:
@@ -631,6 +793,29 @@ void drawCapsuleLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
 
     display.drawDisc(x, y, radius);
   }
+}
+
+void renderWtfScreen() {
+  constexpr uint8_t kStrokeRadius = 4;
+  constexpr int16_t kTopY = 10;
+  constexpr int16_t kBottomY = 54;
+  constexpr int16_t kMidY = 31;
+
+  display.clearBuffer();
+
+  drawCapsuleLine(10, kTopY, 16, kBottomY, kStrokeRadius);
+  drawCapsuleLine(16, kBottomY, 24, 26, kStrokeRadius);
+  drawCapsuleLine(24, 26, 32, kBottomY, kStrokeRadius);
+  drawCapsuleLine(32, kBottomY, 38, kTopY, kStrokeRadius);
+
+  drawCapsuleLine(46, kTopY, 80, kTopY, kStrokeRadius);
+  drawCapsuleLine(63, kTopY, 63, kBottomY, kStrokeRadius);
+
+  drawCapsuleLine(88, kTopY, 88, kBottomY, kStrokeRadius);
+  drawCapsuleLine(88, kTopY, 118, kTopY, kStrokeRadius);
+  drawCapsuleLine(88, kMidY, 113, kMidY, kStrokeRadius);
+
+  display.sendBuffer();
 }
 
 void drawThickEllipseArc(int16_t centerX, int16_t centerY, float radiusX,
@@ -709,6 +894,15 @@ void drawCatMouth(const MouthState &mouth) {
                       -204.0f, kCatMouthStrokeThickness);
 }
 
+void drawBrow(const BrowState &brow) {
+  if (brow.strokeRadius == 0 || (brow.startY == 0 && brow.endY == 0)) {
+    return;
+  }
+
+  drawCapsuleLine(brow.startX, brow.startY, brow.endX, brow.endY,
+                  brow.strokeRadius);
+}
+
 void drawMouth(const MouthState &mouth) {
   switch (mouth.style) {
     case MouthRenderStyle::kRoundedBox: {
@@ -727,10 +921,23 @@ void drawMouth(const MouthState &mouth) {
 
 void renderFrame(const FaceFrame &frame) {
   display.clearBuffer();
+  drawBrow(frame.leftBrow);
+  drawBrow(frame.rightBrow);
   drawEye(frame.leftEye);
   drawEye(frame.rightEye);
   drawMouth(frame.mouth);
   display.sendBuffer();
+}
+
+void renderCurrentMode(unsigned long nowMs) {
+  switch (kActiveAnimation) {
+    case AnimationMode::kWtfText:
+      renderWtfScreen();
+      return;
+    default:
+      renderFrame(calculateAnimationFrame(nowMs));
+      return;
+  }
 }
 
 void setupDisplay() {
@@ -749,7 +956,7 @@ void setupDisplay() {
 
   Serial.print("OLED gefunden auf 0x");
   Serial.println(gDisplayAddress, HEX);
-  renderFrame(calculateAnimationFrame(0));
+  renderCurrentMode(0);
 }
 
 void setup() {
@@ -765,6 +972,6 @@ void loop() {
 
   if (gDisplayReady && now - gLastFrameMs >= kFrameIntervalMs) {
     gLastFrameMs = now;
-    renderFrame(calculateAnimationFrame(now));
+    renderCurrentMode(now);
   }
 }
